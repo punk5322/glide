@@ -60,11 +60,14 @@ final class GlidePillHostingView<Content: View>: NSHostingView<Content> {
     private var dragFromControl = false
     private var didDrag = false
 
-    override init(rootView: Content) {
+    // `required` implies `override` for NSHostingView's required initializer.
+    required init(rootView: Content) {
         super.init(rootView: rootView)
     }
 
-    required init?(coder: NSCoder) {
+    // NSHostingView declares this as `required dynamic`. The class is already
+    // `@MainActor`, so this initializer is main-actor isolated too.
+    required dynamic init?(coder: NSCoder) {
         fatalError("GlidePillHostingView is created in code")
     }
 
