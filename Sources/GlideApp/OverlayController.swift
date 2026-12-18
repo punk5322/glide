@@ -2,11 +2,11 @@ import AppKit
 import GlideCore
 import SwiftUI
 
-/// Manages transparent, notch-safe, screen-share-invisible (`sharingType = .none`) floating `NSPanel`s.
+/// Manages transparent, notch-safe, screen-share-invisible (`sharingType = .none`) floating panels.
 @MainActor
 final class OverlayController: OverlaySink, DaemonUIHandler {
     let model = OverlayModel()
-    private var pillPanel: NSPanel?
+    private var pillPanel: GlidePillPanel?
     private var canvasPanel: NSPanel?
     private let engine: EscalationEngine
     private let voice = VoiceEngine()
@@ -14,6 +14,9 @@ final class OverlayController: OverlaySink, DaemonUIHandler {
     private let dictation = DictationSession()
     private var lastAgentSummary = ""
     private var earlyTranscriptNormalized: String?
+    /// Set when a pill drag crosses the click threshold, so mouse-up does not
+    /// also expand or collapse the chrome.
+    private var pillChromeDragged = false
 
     init(engine: EscalationEngine) {
         self.engine = engine
@@ -26,7 +29,7 @@ final class OverlayController: OverlaySink, DaemonUIHandler {
 
         // Floating pill positioned safely below menu bar & notch at top-right.
         let pillRect = NSRect(x: vis.maxX - 404, y: vis.maxY - 190, width: 396, height: 180)
-        let pill = NSPanel(
+        let pill = GlidePillPanel(
             contentRect: pillRect,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
@@ -36,8 +39,16 @@ final class OverlayController: OverlaySink, DaemonUIHandler {
         pill.backgroundColor = .clear
         pill.hasShadow = false
         pill.level = .floating
+        pill.isFloatingPanel = true
+        // Accessory app is usually inactive; the default would hide the pill immediately.
+        pill.hidesOnDeactivate = false
+        // Clicks on the orb, Stop, and approval buttons must be able to make the
+        // panel key. Key status is dropped again on mouse-up while collapsed.
+        pill.becomesKeyOnlyIfNeeded = false
         pill.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-        pill.isMovableByWindowBackground = true
+        // Background dragging intercepts mouse-down before SwiftUI. The hosting
+        // view moves the panel only after the pointer travels a few points.
+        pill.isMovableByWindowBackground = false
         // Invisible to screen sharing/recordings by default; set GLIDE_CAPTURE_OVERLAY=1 when recording demos.
         let hideFromCapture = ProcessInfo.processInfo.environment["GLIDE_CAPTURE_OVERLAY"] != "1"
         pill.sharingType = hideFromCapture ? .none : .readOnly
@@ -45,6 +56,7 @@ final class OverlayController: OverlaySink, DaemonUIHandler {
         let view = FloatingPillView(
             model: model,
             onSubmit: { [weak self] text in self?.submit(text) },
+            onToggleExpanded: { [weak self] in self?.toggleExpanded() },
             onToggleVoice: { [weak self] in self?.toggleVoice() },
             onStop: { [weak self] in self?.stopAll() },
             onApprove: { [weak self] cmd in self?.approve(cmd) },
@@ -54,7 +66,14 @@ final class OverlayController: OverlaySink, DaemonUIHandler {
                 self?.model.replyText = "Cancelled."
             }
         )
-        pill.contentView = NSHostingView(rootView: view)
+        let hosting = GlidePillHostingView(rootView: view)
+        hosting.onGestureBegan = { [weak self] in
+            self?.pillChromeDragged = false
+        }
+        hosting.onChromeDrag = { [weak self] in
+            self?.pillChromeDragged = true
+        }
+        pill.contentView = hosting
         pillPanel = pill
 
         // Full-screen click-through overlay canvas for numbered hints & guide arrows/rings.
@@ -68,6 +87,7 @@ final class OverlayController: OverlaySink, DaemonUIHandler {
         canvas.backgroundColor = .clear
         canvas.hasShadow = false
         canvas.ignoresMouseEvents = true
+        canvas.hidesOnDeactivate = false
         canvas.level = .screenSaver
         canvas.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         canvas.sharingType = hideFromCapture ? .none : .readOnly
@@ -78,14 +98,41 @@ final class OverlayController: OverlaySink, DaemonUIHandler {
     func showPill(expanded: Bool = false) {
         if pillPanel == nil { setupPanels() }
         model.isExpanded = expanded
+        pillPanel?.remainsKeyAfterClick = expanded
         pillPanel?.orderFrontRegardless()
         if expanded {
+            // Key before SwiftUI focuses the field. nonactivatingPanel keeps
+            // the previously active app frontmost.
             pillPanel?.makeKey()
+            model.commandFocusGeneration += 1
+        } else if pillPanel?.isKeyWindow == true {
+            pillPanel?.resignKey()
         }
     }
 
     func hidePill() {
+        model.isExpanded = false
+        pillPanel?.remainsKeyAfterClick = false
         pillPanel?.orderOut(nil)
+    }
+
+    /// Click on the pill chrome. Expands into the command field, or collapses
+    /// back to the caption without hiding the panel.
+    private func toggleExpanded() {
+        if pillChromeDragged {
+            pillChromeDragged = false
+            return
+        }
+        showPill(expanded: !model.isExpanded)
+    }
+
+    /// Hotkey / menu "Toggle Pill". The pill is on screen at launch, collapsed,
+    /// so a pure visibility toggle would hide it on the first press. Treat the
+    /// shortcut as a command-field summon instead:
+    /// - hidden, collapsed, or expanded-but-not-key → show, expand, and focus
+    /// - expanded and already key → dismiss
+    private var pillIsEngaged: Bool {
+        pillPanel?.isVisible == true && model.isExpanded && pillPanel?.isKeyWindow == true
     }
 
     func startPTT() {
@@ -323,7 +370,7 @@ final class OverlayController: OverlaySink, DaemonUIHandler {
         await MainActor.run {
             if listen {
                 self.toggleVoice()
-            } else if self.pillPanel?.isVisible == true {
+            } else if self.pillIsEngaged {
                 self.hidePill()
             } else {
                 self.showPill(expanded: true)
