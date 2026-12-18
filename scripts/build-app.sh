@@ -64,7 +64,16 @@ if [[ "$ARCH" == "arm64" ]]; then
 fi
 
 echo "Building Glide $VERSION ($BUILD_NUMBER) for $ARCH using $SWIFT..."
-"$SWIFT" build -c release "${CC_FLAGS[@]}" "${CXX_FLAGS[@]}"
+# bash 3.2 (stock /bin/bash on macOS) + `set -u` errors on "${empty[@]}".
+# `${#array[@]}` is safe when the array is empty; only expand elements then.
+SWIFT_BUILD=("$SWIFT" build -c release)
+if ((${#CC_FLAGS[@]})); then
+  SWIFT_BUILD+=("${CC_FLAGS[@]}")
+fi
+if ((${#CXX_FLAGS[@]})); then
+  SWIFT_BUILD+=("${CXX_FLAGS[@]}")
+fi
+"${SWIFT_BUILD[@]}"
 
 BIN_DIR="$("$SWIFT" build -c release --show-bin-path)"
 
@@ -139,8 +148,16 @@ if command -v codesign >/dev/null 2>&1; then
   done < <(find "$CONTENTS" \( -name "*.dylib" -o -name "*.framework" -o -name "*.bundle" \) -print0 2>/dev/null)
 
   codesign "${SIGN_OPTS[@]}" --identifier "${BUNDLE_ID}.cli" "$RESOURCES/bin/glide"
-  codesign "${SIGN_OPTS[@]}" "${APP_SIGN_OPTS[@]}" --identifier "$BUNDLE_ID" "$MACOS_DIR/GlideApp"
-  codesign "${SIGN_OPTS[@]}" "${APP_SIGN_OPTS[@]}" --identifier "$BUNDLE_ID" "$APP_DIR"
+  # APP_SIGN_OPTS is empty for ad-hoc signing (`GLIDE_SIGN_IDENTITY` unset) and
+  # when the entitlements file is absent. Expanding that empty array is an
+  # unbound-variable error on bash 3.2.
+  if ((${#APP_SIGN_OPTS[@]})); then
+    codesign "${SIGN_OPTS[@]}" "${APP_SIGN_OPTS[@]}" --identifier "$BUNDLE_ID" "$MACOS_DIR/GlideApp"
+    codesign "${SIGN_OPTS[@]}" "${APP_SIGN_OPTS[@]}" --identifier "$BUNDLE_ID" "$APP_DIR"
+  else
+    codesign "${SIGN_OPTS[@]}" --identifier "$BUNDLE_ID" "$MACOS_DIR/GlideApp"
+    codesign "${SIGN_OPTS[@]}" --identifier "$BUNDLE_ID" "$APP_DIR"
+  fi
   codesign --verify --deep --strict "$APP_DIR"
 fi
 

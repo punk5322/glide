@@ -20,17 +20,21 @@ final class OverlayModel {
     var activeMode: DelegationMode = .review
     var lastTierLabel = ""
     var lastTokens = 0
+    /// Bumped when the command field should take keyboard focus.
+    var commandFocusGeneration = 0
 }
 
 struct FloatingPillView: View {
     @Bindable var model: OverlayModel
     var onSubmit: (String) -> Void
+    var onToggleExpanded: () -> Void
     var onToggleVoice: () -> Void
     var onStop: () -> Void
     var onApprove: (String) -> Void
     var onDeny: () -> Void
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @FocusState private var commandFocused: Bool
     @State private var allowEnabled = false
 
     var body: some View {
@@ -51,17 +55,24 @@ struct FloatingPillView: View {
                         .textFieldStyle(.plain)
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(.primary)
+                        .focused($commandFocused)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                         .onSubmit {
                             let q = model.inputText.trimmingCharacters(in: .whitespacesAndNewlines)
                             guard !q.isEmpty else { return }
                             model.inputText = ""
                             onSubmit(q)
                         }
+                        .onAppear { focusCommandFieldSoon() }
                 } else {
                     Text(pillCaption)
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .onTapGesture(perform: onToggleExpanded)
                 }
 
                 Spacer(minLength: 4)
@@ -70,6 +81,7 @@ struct FloatingPillView: View {
                     Text("\(model.lastTierLabel) · \(model.lastTokens)t")
                         .font(.system(size: 10, weight: .semibold, design: .monospaced))
                         .foregroundStyle(.secondary)
+                        .allowsHitTesting(false)
                 }
 
                 if model.isWorking {
@@ -81,13 +93,16 @@ struct FloatingPillView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(pillBackground)
+            // Tap gesture lives on the chrome behind the controls, not on the
+            // HStack itself, so it cannot steal Button / TextField clicks.
+            .background {
+                pillBackground
+                    .contentShape(Capsule())
+                    .onTapGesture(perform: onToggleExpanded)
+            }
             .clipShape(Capsule())
             .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 1))
             .shadow(color: .black.opacity(0.28), radius: 14, y: 6)
-            .onTapGesture {
-                model.isExpanded.toggle()
-            }
 
             if !model.transcript.isEmpty && model.isListening {
                 Text(model.transcript)
@@ -137,6 +152,24 @@ struct FloatingPillView: View {
         }
         .frame(width: model.isExpanded ? 380 : 220, alignment: .leading)
         .padding(8)
+        .onChange(of: model.isExpanded) { _, expanded in
+            if expanded {
+                focusCommandFieldSoon()
+            } else {
+                commandFocused = false
+            }
+        }
+        .onChange(of: model.commandFocusGeneration) { _, _ in
+            focusCommandFieldSoon()
+        }
+    }
+
+    /// Focus after the text field is in the hierarchy and the panel is key.
+    private func focusCommandFieldSoon() {
+        Task { @MainActor in
+            guard model.isExpanded else { return }
+            commandFocused = true
+        }
     }
 
     private var pillCaption: String {
